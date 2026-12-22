@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Termux MCP Dashboard</title>
+<style>
+:root {
+  --bg: #f6f5f1; --surface: #ffffff; --ink: #1d1d1b; --muted: #6b6a64;
+  --line: #e4e2da; --accent: #2f6f5e; --good: #2e7d4f; --bad: #b3361f; --warn: #a06a12;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15161a; --surface: #1d1f25; --ink: #ecebe6; --muted: #9b9a93;
+    --line: #2d3038; --accent: #6fbfa6; --good: #6cc38f; --bad: #ef7d64; --warn: #e0b35a;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15161a; --surface: #1d1f25; --ink: #ecebe6; --muted: #9b9a93;
+  --line: #2d3038; --accent: #6fbfa6; --good: #6cc38f; --bad: #ef7d64; --warn: #e0b35a;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  padding: 20px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px));
+}
+main { max-width: 980px; margin: 0 auto; display: grid; gap: 16px; }
+h1, h2 { margin: 0; letter-spacing: -0.01em; }
+h1 { font-size: 22px; font-weight: 650; }
+h2 { font-size: 15px; font-weight: 600; margin-bottom: 12px; }
+header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 6px 16px; }
+.meta { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.value { font-size: 24px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 4px; }
+.ok { color: var(--good); } .bad { color: var(--bad); } .warn { color: var(--warn); } .muted { color: var(--muted); }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid currentColor; white-space: nowrap; }
+.bars { display: grid; gap: 8px; }
+.bar-row { display: grid; grid-template-columns: minmax(90px, 150px) 1fr minmax(0, auto); gap: 10px; align-items: center; font-size: 13px; }
+.bar-track { height: 10px; background: var(--line); border-radius: 999px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+.bar-text { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+code { font: 12px/1.4 ui-monospace, Menlo, monospace; word-break: break-word; }
+.two { display: grid; gap: 16px; grid-template-columns: 1fr; }
+@media (min-width: 760px) { .two { grid-template-columns: 1fr 1fr; } }
+.note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+#error { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Termux MCP Dashboard</h1>
+    <span class="meta" id="updated">Loading…</span>
+  </header>
+
+  <div class="card" id="error" role="alert"><span class="bad" id="error-text"></span></div>
+
+  <section class="tiles" aria-label="Summary">
+    <div class="card"><div class="label">Server</div><div class="value" id="t-server">–</div><div class="meta" id="t-server-sub"></div></div>
+    <div class="card"><div class="label">Load (1 min)</div><div class="value" id="t-load">–</div><div class="meta" id="t-load-sub"></div></div>
+    <div class="card"><div class="label">Tool calls</div><div class="value" id="t-calls">–</div><div class="meta" id="t-calls-sub"></div></div>
+    <div class="card"><div class="label">Jobs</div><div class="value" id="t-jobs">–</div><div class="meta" id="t-jobs-sub"></div></div>
+    <div class="card"><div class="label">Memories</div><div class="value" id="t-mem">–</div><div class="meta" id="t-mem-sub"></div></div>
+  </section>
+
+  <section class="card" aria-labelledby="usage">
+    <h2 id="usage">Tool usage</h2>
+    <div class="bars" id="bars"></div>
+    <p class="note">Counts from the audit log (all calls, since the database was created).</p>
+  </section>
+
+  <section class="card" aria-labelledby="jobs-h">
+    <h2 id="jobs-h">Background jobs</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>#</th><th>Name</th><th>State</th><th class="num">PID</th><th>Command</th></tr></thead>
+        <tbody id="jobs"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="log-h">
+    <h2 id="log-h">Recent tool calls</h2>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Tool</th><th>Arguments</th><th>Result</th><th class="num">ms</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  // The page URL is /dash/<token>; the status API lives beside it under the same token.
+  var token = location.pathname.split("/").filter(Boolean).pop() || "";
+  var statusUrl = "/api/status/" + encodeURIComponent(token);
+  var POLL_MS = 5000;
+
+  function el(tag, text, cls) {
+    var n = document.createElement(tag);
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    if (cls) n.className = cls;
+    return n;
+  }
+  function cell(text, cls, num) {
+    var td = el("td", text, cls || "");
+    if (num) td.className = (cls ? cls + " " : "") + "num";
+    return td;
+  }
+  function fmtTime(secs) {
+    if (!secs) return "–";
+    var d = new Date(secs * 1000);
+    return d.toISOString().replace("T", " ").slice(0, 19);
+  }
+  function fmtDuration(secs) {
+    secs = Math.max(0, Math.floor(secs));
+    var d = Math.floor(secs / 86400), h = Math.floor((secs % 86400) / 3600), m = Math.floor((secs % 3600) / 60);
+    if (d) return d + "d " + h + "h";
+    if (h) return h + "h " + m + "m";
+    return m + "m " + (secs % 60) + "s";
+  }
+  function jobPill(job) {
+    var state = job.state || "?";
+    var exit = job.exit || "";
+    var label = exit && state === "finished" ? "finished · " + exit.replace("exit status: ", "exit ") : state;
+    var cls = state === "running" || state === "starting" ? "ok"
+            : state === "finished" ? (/exit status: 0/.test(exit) ? "ok" : "bad")
+            : state === "gone" ? "warn" : "muted";
+    return el("span", label, "pill " + cls);
+  }
+  function setTile(id, text, sub, cls) {
+    var v = document.getElementById(id);
+    v.textContent = text;
+    v.className = "value" + (cls ? " " + cls : "");
+    if (sub !== undefined) document.getElementById(id + "-sub").textContent = sub;
+  }
+
+  function render(d) {
+    var calls = d.calls || { by_tool: [], calls: [], count: 0 };
+    var jobs = d.jobs || [];
+    var totals = d.totals || {};
+    var server = d.server || {};
+
+    setTile("t-server", "Up", "PID " + server.pid + " · up " + fmtDuration(server.uptime_secs || 0), "ok");
+    var load1 = server.load && server.load[0] ? parseFloat(server.load[0]) : NaN;
+    setTile("t-load", isNaN(load1) ? "–" : load1.toFixed(2), server.load ? "5 min " + server.load[1] + " · 15 min " + server.load[2] : "", "");
+    var errs = (calls.by_tool || []).reduce(function (a, t) { return a + t.errors; }, 0);
+    setTile("t-calls", totals.tool_calls || 0, errs + " error(s) in the last log window", errs ? "warn" : "");
+    var running = jobs.filter(function (j) { return j.state === "running" || j.state === "starting"; }).length;
+    setTile("t-jobs", jobs.length, running + " running", "");
+    setTile("t-mem", totals.memories || 0, (totals.tasks || 0) + " tasks · " + (totals.turns || 0) + " chat turns", "");
+
+    // Tool usage bars
+    var bars = document.getElementById("bars");
+    bars.replaceChildren();
+    var tools = calls.by_tool || [];
+    var max = Math.max(1, Math.max.apply(null, tools.map(function (t) { return t.calls; }).concat([1])));
+    tools.forEach(function (t) {
+      var row = el("div", null, "bar-row");
+      var name = el("code", t.tool);
+      var track = el("div", null, "bar-track");
+      var fill = el("div", null, "bar-fill");
+      fill.style.width = (t.calls / max * 100) + "%";
+      if (t.errors) fill.style.background = "var(--bad)";
+      track.appendChild(fill);
+      var txt = t.calls + " · " + t.avg_ms + " ms avg" + (t.errors ? " · " + t.errors + " error" : "");
+      row.append(name, track, el("span", txt, "bar-text"));
+      bars.appendChild(row);
+    });
+    if (!tools.length) bars.appendChild(el("p", "No tool calls yet.", "muted"));
+
+    // Jobs
+    var jt = document.getElementById("jobs");
+    jt.replaceChildren();
+    jobs.forEach(function (j) {
+      var tr = document.createElement("tr");
+      var stateTd = document.createElement("td");
+      stateTd.appendChild(jobPill(j));
+      var cmdTd = document.createElement("td");
+      cmdTd.appendChild(el("code", j.command));
+      tr.append(cell(j.id), cell(j.name), stateTd, cell(j.pid == null ? "–" : j.pid, "", true), cmdTd);
+      jt.appendChild(tr);
+    });
+    if (!jobs.length) {
+      var e = document.createElement("tr"); e.appendChild(el("td", "No background jobs.", "muted")); e.firstChild.colSpan = 5; jt.appendChild(e);
+    }
+
+    // Recent calls
+    var lt = document.getElementById("log");
+    lt.replaceChildren();
+    (calls.calls || []).slice(0, 50).forEach(function (c) {
+      var tr = document.createElement("tr");
+      var argsTd = document.createElement("td");
+      argsTd.appendChild(el("code", c.args.length > 120 ? c.args.slice(0, 120) + "…" : c.args));
+      var resTd = document.createElement("td");
+      resTd.appendChild(c.ok ? el("span", "ok", "ok") : el("span", (c.output || "error").slice(0, 120), "bad"));
+      tr.append(cell(c.ts.replace("T", " ").replace("Z", "")), cell(c.tool), argsTd, resTd, cell(c.ms, "", true));
+      lt.appendChild(tr);
+    });
+    if (!(calls.calls || []).length) {
+      var e2 = document.createElement("tr"); e2.appendChild(el("td", "No tool calls yet.", "muted")); e2.firstChild.colSpan = 5; lt.appendChild(e2);
+    }
+
+    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
+  }
+
+  var failures = 0;
+  function poll() {
+    fetch(statusUrl, { cache: "no-store" })
+      .then(function (r) {
+        if (r.status === 401) throw new Error("Unauthorized: the link's token is wrong or was changed.");
+        if (!r.ok) throw new Error("Server returned " + r.status + ".");
+        return r.json();
+      })
+      .then(function (d) {
+        failures = 0;
+        document.getElementById("error").style.display = "none";
+        render(d);
+      })
+      .catch(function (err) {
+        failures++;
+        var box = document.getElementById("error");
+        document.getElementById("error-text").textContent = err.message + (failures > 1 ? " (retrying)" : "");
+        box.style.display = "block";
+        document.getElementById("updated").textContent = "Offline";
+      });
+  }
+  poll();
+  setInterval(poll, POLL_MS);
+})();
+</script>
+</body>
+</html>
