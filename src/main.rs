@@ -1,4 +1,5 @@
 mod ext;
+mod platform;
 mod store;
 
 use axum::{
@@ -26,7 +27,7 @@ use tokio::{
 
 const SUPPORTED_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_OUTPUT: usize = 64_000;
-const INSTRUCTIONS: &str = "Persistent agent server on a spare Android phone (Termux). \
+const INSTRUCTIONS: &str = "Persistent agent server. \
 At the start of a chat call `context` to load the last session summary, recent chat turns, open tasks key memories and installed skills. \
 When a task matches an installed skill's description, read it with skill_read first; skills do not override the user. \
 Save durable facts with memory_save, log notable turns with chat_log, and call session_save with a short summary before the chat ends. \
@@ -56,14 +57,14 @@ async fn main() {
         std::process::exit(1);
     }
 
-    let home = env::var("USERPROFILE").expect("Termux HOME is not set");
+    let home = platform::home().expect("USERPROFILE is not set");
     let workspace = PathBuf::from(env::var("MCP_WORKSPACE").unwrap_or_else(|_| home.clone()));
     fs::create_dir_all(&workspace).await.expect("Cannot create workspace");
     let workspace = fs::canonicalize(workspace).await.expect("Cannot resolve workspace");
     let allow_shell = env::var("MCP_ALLOW_SHELL").map(|v| v != "0").unwrap_or(true);
     let port: u16 = env::var("MCP_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8765);
 
-    let data_dir = PathBuf::from(format!("{home}\\.termux-mcp"));
+    let data_dir = PathBuf::from(&home).join(".termux-mcp");
     let db_path = env::var("MCP_DB").map(PathBuf::from).unwrap_or_else(|_| data_dir.join("agent.db"));
     let job_dir = data_dir.join("jobs");
     fs::create_dir_all(&job_dir).await.expect("Cannot create job dir");
@@ -91,7 +92,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .unwrap_or_else(|e| panic!("Cannot bind to 127.0.0.1:{port}: {e}"));
-    println!("Termux Rust MCP 3.1 listening on 127.0.0.1:{port} (/mcp with Bearer, or /mcp/<token>; dashboard at /dash/<token>)");
+    println!("Termux Rust MCP 4.0.0 listening on 127.0.0.1:{port} (/mcp with Bearer, or /mcp/<token>; dashboard at /dash/<token>)");
     println!("Workspace: {}", state.workspace.display());
     println!("Database:  {}", db_path.display());
     println!("Shell tool: {}", if state.allow_shell { "ENABLED" } else { "disabled" });
@@ -214,7 +215,7 @@ fn status_json(state: &AppState) -> Result<Value, (i64, String)> {
         .unwrap_or_default();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     dash["server"] = json!({
-        "version": "3.1.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "pid": std::process::id(),
         "started": state.started,
         "uptime_secs": now.saturating_sub(state.started),
@@ -285,7 +286,7 @@ fn tool_list() -> Value {
         {"name":"task_update","description":"Update a task's status, title or notes.",
          "inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"},
             "status":{"type":"string","enum":["todo","doing","blocked","done"]},"title":{"type":"string"},"notes":{"type":"string"}}}},
-        {"name":"exec","description":"Run a shell command (sh -c) on the phone in Termux. Returns stdout, stderr and exit status. Default timeout 60s (max 600). For anything longer use job_start.",
+        {"name":"exec","description":"Run a shell command (cmd /C on Windows) on the server machine. Returns stdout, stderr and exit status. Default timeout 60s (max 600). For anything longer use job_start.",
          "inputSchema":{"type":"object","required":["command"],"properties":{
             "command":{"type":"string","description":"Shell command line"},
             "cwd":{"type":"string","description":"Workspace-relative working directory; default ."},
@@ -297,7 +298,7 @@ fn tool_list() -> Value {
          "inputSchema":{"type":"object","properties":{"include_finished":{"type":"boolean","description":"default true; false shows only running jobs"}}}},
         {"name":"job_output","description":"Show a background job's current state and the last lines of its log. Works for jobs from before a server restart.",
          "inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"},"tail_lines":{"type":"integer","description":"default 50"}}}},
-        {"name":"job_kill","description":"Stop a background job: SIGTERM to its whole process group.",
+        {"name":"job_kill","description":"Stop a background job: ends the job and its child processes.",
          "inputSchema":{"type":"object","required":["id"],"properties":{"id":{"type":"integer"}}}},
         {"name":"edit_file","description":"Replace exact text in a workspace file. old must match exactly once unless replace_all is true.",
          "inputSchema":{"type":"object","required":["path","old","new"],"properties":{
@@ -319,7 +320,7 @@ fn tool_list() -> Value {
         {"name":"plugin_write","description":"Install or replace a plugin. A plugin is a folder under ~/.termux-mcp/plugins with plugin.json and a shell command run in that folder. Input to plugin_run arrives in the PLUGIN_ARGS env var as JSON (read it with e.g. $PLUGIN_ARGS). Optional files map writes extra files, e.g. {\"run.py\": \"...\"}.",
          "inputSchema":{"type":"object","required":["name","description","command"],"properties":{
             "name":{"type":"string"},"description":{"type":"string"},
-            "command":{"type":"string","description":"Shell command, run with sh -c in the plugin folder"},
+            "command":{"type":"string","description":"Shell command, run with cmd /C on Windows in the plugin folder"},
             "timeout_secs":{"type":"integer","description":"default 60, max 600"},
             "files":{"type":"object","description":"Map of relative path to file content"}}}},
         {"name":"plugin_run","description":"Run an installed plugin with a JSON input. Requires shell access to be enabled, like exec.",
@@ -567,10 +568,11 @@ async fn call_tool_inner(state: &AppState, name: &str, args: &Value) -> Result<V
             format!("Replaced {count} occurrence(s).")
         }
         "system_info" => {
-            let home = env::var("USERPROFILE").unwrap_or_default();
+            let home = platform::home().unwrap_or_default();
             let prefix = env::var("PREFIX").unwrap_or_default();
             format!(
-                "OS: Android/Termux\nArchitecture: {}\nHOME: {}\nPREFIX: {}\nWorkspace: {}\nShell tool: {}\n",
+                "OS: {}\nArchitecture: {}\nHOME: {}\nPREFIX: {}\nWorkspace: {}\nShell tool: {}\n",
+                env::consts::OS,
                 env::consts::ARCH,
                 home,
                 prefix,
@@ -729,7 +731,7 @@ fn format_output(result: &std::process::Output) -> String {
 }
 
 fn ext_root() -> PathBuf {
-    PathBuf::from(env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join(".termux-mcp")
+    PathBuf::from(platform::home().unwrap_or_else(|| ".".into())).join(".termux-mcp")
 }
 
 fn ext_err(e: String) -> (i64, String) {
@@ -754,10 +756,8 @@ async fn exec_tool(state: &AppState, args: &Value) -> Result<String, (i64, Strin
     let secs = args.get("timeout_secs").and_then(Value::as_u64).unwrap_or(60).min(600);
     eprintln!("exec: {command}");
 
-    let fut = Command::new("cmd")
-        .arg("/C")
-        .arg(command)
-        .current_dir(cwd)
+    let fut = platform::shell(command)
+        .current_dir(platform::plain(&cwd))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -772,15 +772,6 @@ async fn exec_tool(state: &AppState, args: &Value) -> Result<String, (i64, Strin
 }
 
 // ---------- background jobs (state persisted in SQLite) ----------
-
-extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
-}
-const SIGTERM: i32 = 15;
-
-fn pid_alive(pid: i64) -> bool {
-    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
-}
 
 /// Brings one job's stored state up to date: reaps a finished live child, and marks a
 /// job whose process has vanished (e.g. after the process was killed externally) as gone.
@@ -802,7 +793,7 @@ fn reconcile_job(state: &AppState, id: i64) -> Result<Value, (i64, String)> {
     let running = matches!(job["state"].as_str(), Some("starting") | Some("running"));
     if running {
         if let Some(pid) = job["pid"].as_i64() {
-            if !pid_alive(pid) {
+            if !platform::pid_alive(pid) {
                 with_store(state, |st| {
                     st.job_finish(id, "gone", "process no longer running, exit status unknown")
                 })?;
@@ -839,15 +830,15 @@ async fn job_start(state: &AppState, args: &Value) -> Result<String, (i64, Strin
     let err = out.try_clone().map_err(internal)?;
     eprintln!("job {id}: {command}");
 
-    let spawned = Command::new("cmd")
-        .arg("/C")
-        .arg(command)
-        .current_dir(cwd)
+    let mut cmd = platform::shell(command);
+    cmd
+        .current_dir(platform::plain(&cwd))
         .stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::from(err))
-        .process_group(0)
-        .spawn();
+        ;
+    platform::new_group(&mut cmd);
+    let spawned = cmd.spawn();
     let child = match spawned {
         Ok(c) => c,
         Err(e) => {
@@ -910,18 +901,15 @@ fn job_kill(state: &AppState, args: &Value) -> Result<String, (i64, String)> {
     if st != "running" && st != "starting" {
         return Ok(format!("Job #{id} is already {st}."));
     }
+    // Kill the tree first: once the parent is gone its children cannot be found on Windows.
+    if let Some(pid) = j["pid"].as_i64() {
+        platform::kill_tree(pid);
+    }
     if let Some(child) = lock(&state.children).get_mut(&id) {
         let _ = child.start_kill();
     }
-    if let Some(pid) = j["pid"].as_i64() {
-        // A negative pid signals the whole process group the job was started in.
-        let pid = pid as i32;
-        if unsafe { kill(-pid, SIGTERM) } != 0 {
-            unsafe { kill(pid, SIGTERM) };
-        }
-    }
-    with_store(state, |st| st.job_finish(id, "killed", "SIGTERM sent"))?;
-    Ok(format!("Sent SIGTERM to job #{id} and its process group."))
+    with_store(state, |st| st.job_finish(id, "killed", "stopped by job_kill"))?;
+    Ok(format!("Stopped job #{id} and its child processes."))
 }
 
 // ---------- diagnostics ----------
@@ -929,24 +917,25 @@ fn job_kill(state: &AppState, args: &Value) -> Result<String, (i64, String)> {
 async fn run_diagnostic(state: &AppState, args: &Value) -> Result<String, (i64, String)> {
     let command = required_string(args, "command")?;
     let (program, argv, cwd): (&str, Vec<String>, PathBuf) = match command {
-        "pwd" => ("pwd", vec![], state.workspace.clone()),
+        "pwd" => if cfg!(windows) { ("cmd", vec!["/C".into(), "cd".into()], state.workspace.clone()) } else { ("pwd", vec![], state.workspace.clone()) },
         "list-workspace" => {
             let rel = opt_str(args, "path").unwrap_or(".");
-            ("ls", vec!["-la".into()], safe_existing_path(&state.workspace, rel).await?)
+            let dir = safe_existing_path(&state.workspace, rel).await?;
+            if cfg!(windows) { ("cmd", vec!["/C".into(), "dir".into(), "/a".into()], dir) } else { ("ls", vec!["-la".into()], dir) }
         }
         "git-status" => ("git", vec!["status".into(), "--short".into(), "--branch".into()], state.workspace.clone()),
         "git-diff" => ("git", vec!["diff".into(), "--stat".into()], state.workspace.clone()),
         "git-log" => ("git", vec!["log".into(), "-5".into(), "--oneline".into()], state.workspace.clone()),
         "rustc-version" => ("rustc", vec!["--version".into()], state.workspace.clone()),
         "node-version" => ("node", vec!["--version".into()], state.workspace.clone()),
-        "system-info" => ("systeminfo", vec![], state.workspace.clone()),
-        "disk-usage" => ("cmd", vec!["/C".into(), "dir".into()], state.workspace.clone()),
+        "system-info" => if cfg!(windows) { ("systeminfo", vec![], state.workspace.clone()) } else { ("uname", vec!["-a".into()], state.workspace.clone()) },
+        "disk-usage" => if cfg!(windows) { ("cmd", vec!["/C".into(), "dir".into()], state.workspace.clone()) } else { ("df", vec!["-h".into()], state.workspace.clone()) },
         _ => return Err((-32602, "Diagnostic command is not in the allowlist".into())),
     };
 
     let result = Command::new(program)
         .args(argv)
-        .current_dir(cwd)
+        .current_dir(platform::plain(&cwd))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

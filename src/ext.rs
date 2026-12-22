@@ -241,7 +241,13 @@ impl Ext {
             } else {
                 source.to_string()
             };
-            run("unzip", &["-q", &zip, "-d", &dest]).await?;
+            if cfg!(windows) {
+                // Windows has no unzip; its bundled tar reads zip files.
+                fs::create_dir_all(&fetched).map_err(s)?;
+                run("tar", &["-xf", &zip, "-C", &dest]).await?;
+            } else {
+                run("unzip", &["-q", &zip, "-d", &dest]).await?;
+            }
         } else if is_url {
             let mut repo = source.trim_end_matches('/').to_string();
             let mut branch = String::new();
@@ -409,9 +415,7 @@ impl Ext {
             .clamp(1, 600) as u64;
         let dir = self.plugins_dir().join(name);
 
-        let fut = Command::new("cmd")
-            .arg("/C")
-            .arg(&command)
+        let fut = crate::platform::shell(&command)
             .current_dir(&dir)
             .env("PLUGIN_ARGS", input.to_string())
             .env("PLUGIN_NAME", name)

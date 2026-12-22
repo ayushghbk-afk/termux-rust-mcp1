@@ -3,6 +3,8 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: windows-latest
@@ -10,6 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo build --release
+      - name: Smoke test
+        shell: pwsh
+        run: ./smoke.ps1
       - run: copy target\release\termux-rust-mcp1.exe termux-rust-mcp1-windows-x64.exe
       - uses: softprops/action-gh-release@v2
         if: startsWith(github.ref, 'refs/tags/')
