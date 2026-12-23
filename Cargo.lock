@@ -600,8 +600,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38e2e59f9899319b8392d162b49e5c1aa92bea310f46378de43eba6e47f5aebb"
 
 [[package]]
-name = "termux-rust-mcp"
-version = "3.3.0"
+name = "termux-rust-mcp1"
+version = "4.0.0-windows"
 dependencies = [
  "axum",
  "rusqlite",
